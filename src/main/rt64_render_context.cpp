@@ -59,6 +59,27 @@ extern "C" int lod_current_map_overlay_load_count();
 // gfx thread and read by the game thread via lod_widescreen_cull_bound_hi.
 static std::atomic<float> g_widescreen_cull_x_scale{1.0f};
 
+// How far, in the 2D camera's units (the 4:3 screen spans +-160), HUD elements
+// move outwards to follow the HUD Placement setting.
+static std::atomic<float> g_hud_edge_shift{0.0f};
+
+// Mirrors RT64's extended aspect selection (WorkloadQueue), which HUD Placement sets.
+static void lod_update_hud_edge_shift(RT64::Application* app, float target) {
+    constexpr float OriginalAspect = 4.0f / 3.0f;
+    float hud = OriginalAspect;
+    switch (app->userConfig.extAspectRatio) {
+        case RT64::UserConfiguration::AspectRatio::Expand:
+            hud = target;
+            break;
+        case RT64::UserConfiguration::AspectRatio::Manual:
+            hud = std::min(float(app->userConfig.extAspectTarget), target);
+            break;
+        default:
+            break;
+    }
+    g_hud_edge_shift.store(160.0f * (std::max(hud / OriginalAspect, 1.0f) - 1.0f), std::memory_order_relaxed);
+}
+
 // Mirrors RT64's aspect ratio target selection (WorkloadQueue) for a 4:3 source.
 static void lod_update_widescreen_cull_scale(RT64::Application* app) {
     constexpr float OriginalAspect = 4.0f / 3.0f;
@@ -79,6 +100,214 @@ static void lod_update_widescreen_cull_scale(RT64::Application* app) {
             break;
     }
     g_widescreen_cull_x_scale.store(std::max(target / OriginalAspect, 1.0f), std::memory_order_relaxed);
+    lod_update_hud_edge_shift(app, target);
+}
+
+static uint32_t lod_rdram_word(const uint8_t* rdram, uint32_t address) {
+    uint32_t value;
+    std::memcpy(&value, rdram + (address & 0x7FFFFFu), sizeof(value));
+    return value;
+}
+
+static int16_t lod_rdram_half(const uint8_t* rdram, uint32_t address) {
+    int16_t value;
+    std::memcpy(&value, rdram + ((address ^ 2u) & 0x7FFFFFu), sizeof(value));
+    return value;
+}
+
+static bool lod_is_rdram_address(uint32_t address) {
+    return address >= 0x80000000u && address < 0x80800000u - 0x100u;
+}
+
+// Which way a scene node moves: -1 left, +1 right, 0 not part of the HUD.
+// Only nodes placed directly under a 2D (orthographic) camera qualify:
+//  - the groups of HUD object 0x187 (clock and health bar, status and items)
+//  - the number and icon objects (0x1A7, 0x1A8) whose parent is that object
+//  - the "Action view" prompt, which has no owning object
+// Nothing moves while the pause menu (object 0x18A) is open, because it reuses
+// the HUD pieces in a centred layout.
+static int lod_hud_shift_direction(const uint8_t* rdram, uint32_t node) {
+    constexpr int16_t OrthoCameraType = 0x40;
+    constexpr int16_t PromptNodeType = 0x1010;
+    constexpr uint32_t ObjectSize = 0x74;
+    constexpr uint32_t HudObjectId = 0x187;
+    constexpr uint32_t HudTextObjectId = 0x1A7;
+    constexpr uint32_t HudGaugeObjectId = 0x1A8;
+    constexpr uint32_t PauseMenuObjectId = 0x18A;
+    constexpr uint32_t PromptX = 0xC2BE0000u; // -95.0f, also its y
+
+    if (!lod_is_rdram_address(node)) {
+        return 0;
+    }
+    const uint32_t camera = lod_rdram_word(rdram, node + 0x08);
+    if (!lod_is_rdram_address(camera) || lod_rdram_half(rdram, camera) != OrthoCameraType) {
+        return 0;
+    }
+
+    const uint32_t pool_start = lod_rdram_word(rdram, 0x800C1530u);
+    const uint32_t pool_end = lod_rdram_word(rdram, 0x800C1534u);
+    uint32_t hud = 0;
+    for (uint32_t object = pool_start; lod_is_rdram_address(object) && object < pool_end; object += ObjectSize) {
+        const uint32_t id = uint32_t(lod_rdram_half(rdram, object)) & 0x7FFu;
+        if (id == PauseMenuObjectId) {
+            return 0;
+        }
+        if (id == HudObjectId) {
+            hud = object;
+        }
+    }
+    if (hud == 0) {
+        return 0;
+    }
+
+    bool is_hud = lod_rdram_word(rdram, hud + 0x24) == node ||
+                  lod_rdram_word(rdram, hud + 0x2C) == node ||
+                  lod_rdram_word(rdram, hud + 0x30) == node;
+    for (uint32_t object = pool_start; !is_hud && lod_is_rdram_address(object) && object < pool_end; object += ObjectSize) {
+        const uint32_t id = uint32_t(lod_rdram_half(rdram, object)) & 0x7FFu;
+        is_hud = (id == HudTextObjectId || id == HudGaugeObjectId) &&
+                 lod_rdram_word(rdram, object + 0x14) == hud &&
+                 lod_rdram_word(rdram, object + 0x24) == node;
+    }
+    if (!is_hud) {
+        is_hud = lod_rdram_half(rdram, node) == PromptNodeType &&
+                 lod_rdram_word(rdram, node + 0x50) == PromptX &&
+                 lod_rdram_word(rdram, node + 0x54) == PromptX;
+    }
+    if (!is_hud) {
+        return 0;
+    }
+
+    // Each piece moves towards the side of the screen it already sits on.
+    const uint32_t x_bits = lod_rdram_word(rdram, node + 0x50);
+    float x;
+    std::memcpy(&x, &x_bits, sizeof(x));
+    return (x < 0.0f) ? -1 : ((x > 0.0f) ? 1 : 0);
+}
+
+// Called around Figure_UpdateMatrices: moves a HUD node's local x while its
+// matrix is built, so the game's stored position stays unchanged.
+extern "C" int lod_hud_shift_apply(uint8_t* rdram, uint32_t node, uint32_t* saved_x) {
+    const float shift = g_hud_edge_shift.load(std::memory_order_relaxed);
+    if (shift <= 0.0f) {
+        return 0;
+    }
+    const int direction = lod_hud_shift_direction(rdram, node);
+    if (direction == 0) {
+        return 0;
+    }
+    uint8_t* local_x = rdram + ((node + 0x50) & 0x7FFFFFu);
+    std::memcpy(saved_x, local_x, sizeof(*saved_x));
+    float x;
+    std::memcpy(&x, local_x, sizeof(x));
+    x += shift * float(direction);
+    std::memcpy(local_x, &x, sizeof(x));
+    return 1;
+}
+
+extern "C" void lod_hud_shift_restore(uint8_t* rdram, uint32_t node, uint32_t saved_x) {
+    std::memcpy(rdram + ((node + 0x50) & 0x7FFFFFu), &saved_x, sizeof(saved_x));
+}
+
+// HUD numbers (object 0x1A7) are texture rectangles in screen coordinates, so
+// the node shift above does not affect them. Instead, RT64's extended GBI pins
+// them to a screen edge; RT64 applies HUD Placement to that by itself.
+static bool lod_is_hud_number_node(const uint8_t* rdram, uint32_t node) {
+    constexpr uint32_t HudTextObjectId = 0x1A7;
+    const uint32_t pool_start = lod_rdram_word(rdram, 0x800C1530u);
+    const uint32_t pool_end = lod_rdram_word(rdram, 0x800C1534u);
+    for (uint32_t object = pool_start; lod_is_rdram_address(object) && object < pool_end; object += 0x74) {
+        if ((uint32_t(lod_rdram_half(rdram, object)) & 0x7FFu) == HudTextObjectId &&
+            lod_rdram_word(rdram, object + 0x24) == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Appends one 8-byte command to the game's display list (write pointer at
+// 0x800CE760).
+static void lod_append_gfx(uint8_t* rdram, uint32_t w0, uint32_t w1) {
+    constexpr uint32_t DisplayListPtr = 0x800CE760u;
+    const uint32_t command = lod_rdram_word(rdram, DisplayListPtr);
+    const uint32_t next = command + 8;
+    std::memcpy(rdram + (command & 0x7FFFFFu), &w0, sizeof(w0));
+    std::memcpy(rdram + ((command + 4) & 0x7FFFFFu), &w1, sizeof(w1));
+    std::memcpy(rdram + (DisplayListPtr & 0x7FFFFFu), &next, sizeof(next));
+}
+
+// Encodings from lib/rt64/include/rt64_extended_gbi.h (F3DEX2).
+static constexpr uint32_t LodExHookWord = 0xE0525464u;    // G_SPNOOP + RT64 magic
+static constexpr uint32_t LodExOpcode = 0x64000000u;
+static constexpr uint32_t LodExSetScissor = LodExOpcode | 0x05u;
+static constexpr uint32_t LodExSetRectAlign = LodExOpcode | 0x06u;
+static constexpr uint32_t LodExPushScissor = LodExOpcode | 0x17u;
+static constexpr uint32_t LodExPopScissor = LodExOpcode | 0x18u;
+static constexpr uint32_t LodExOriginLeft = 0x0u;
+static constexpr uint32_t LodExOriginRight = 0x400u;
+static constexpr uint32_t LodExOriginNone = 0x800u;
+
+// Finds the clip rectangle in effect: the last G_SETSCISSOR the game appended
+// to its display list. The game clips slightly inside 320x240, per camera.
+static bool lod_find_current_scissor(const uint8_t* rdram, uint32_t& w0, uint32_t& w1) {
+    constexpr uint32_t SetScissorOpcode = 0xEDu;
+    constexpr int MaxCommands = 2048;
+    uint32_t command = lod_rdram_word(rdram, 0x800CE760u);
+    for (int i = 0; i < MaxCommands; i++) {
+        command -= 8;
+        if (!lod_is_rdram_address(command)) {
+            return false;
+        }
+        w0 = lod_rdram_word(rdram, command);
+        if ((w0 >> 24) == SetScissorOpcode) {
+            w1 = lod_rdram_word(rdram, command + 4);
+            return true;
+        }
+    }
+    return false;
+}
+
+extern "C" int lod_hud_rect_align_begin(uint8_t* rdram, uint32_t node) {
+    if (g_hud_edge_shift.load(std::memory_order_relaxed) <= 0.0f) {
+        return 0;
+    }
+    const int direction = lod_hud_shift_direction(rdram, node);
+    if (direction == 0 || !lod_is_hud_number_node(rdram, node)) {
+        return 0;
+    }
+
+    uint32_t scissor_w0 = 0;
+    uint32_t scissor_w1 = 0;
+    if (!lod_find_current_scissor(rdram, scissor_w0, scissor_w1)) {
+        return 0;
+    }
+    // G_SETSCISSOR fields are 10.2 fixed point.
+    const uint32_t ulx = (scissor_w0 >> 12) & 0xFFFu;
+    const uint32_t uly = scissor_w0 & 0xFFFu;
+    const uint32_t mode = (scissor_w1 >> 24) & 0x3u;
+    const uint32_t lrx = (scissor_w1 >> 12) & 0xFFFu;
+    const uint32_t lry = scissor_w1 & 0xFFFu;
+
+    lod_append_gfx(rdram, LodExHookWord, 0x10000000u | (LodExOpcode >> 24)); // enable
+    // Anchor the game's own clip rectangle to the output edges, so moved numbers
+    // are not clipped. Its coordinates must stay exactly the same: RT64 only
+    // widens the 3D view while it covers every clip rectangle of the frame.
+    lod_append_gfx(rdram, LodExPushScissor, 0);
+    lod_append_gfx(rdram, LodExSetScissor, mode | (LodExOriginLeft << 2) | (LodExOriginRight << 14));
+    lod_append_gfx(rdram, (ulx << 16) | uly, (uint32_t(uint16_t(int32_t(lrx) - 320 * 4)) << 16) | lry);
+    // Right-pinned x coordinates are relative to the right edge: -320 in 10.2.
+    const uint32_t origin = (direction > 0) ? LodExOriginRight : LodExOriginLeft;
+    const uint32_t offset_x = (direction > 0) ? (uint32_t(uint16_t(-320 * 4)) << 16) : 0u;
+    lod_append_gfx(rdram, LodExSetRectAlign, origin | (origin << 12));
+    lod_append_gfx(rdram, offset_x, offset_x);
+    return 1;
+}
+
+extern "C" void lod_hud_rect_align_end(uint8_t* rdram) {
+    lod_append_gfx(rdram, LodExSetRectAlign, LodExOriginNone | (LodExOriginNone << 12));
+    lod_append_gfx(rdram, 0, 0);
+    lod_append_gfx(rdram, LodExPopScissor, 0);
+    lod_append_gfx(rdram, LodExHookWord, 0x20000000u); // disable
 }
 
 // Takes the high word of the cull's +-160.0 double constant and returns the

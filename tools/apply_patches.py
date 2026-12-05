@@ -418,6 +418,109 @@ extern uint32_t lod_widescreen_cull_bound_hi(uint32_t hi);
 
 
 # =============================================================================
+# Current patch: let HUD elements follow the HUD Placement setting
+# Target: Figure_UpdateMatrices (VRAM 0x8000C9A4)
+# The HUD is drawn through a 4:3 2D camera and the game emits no extended-GBI
+# alignment, so RT64 cannot move it. Wrap the matrix update and shift the HUD
+# node's local x only while its matrix is built (see rt64_render_context.cpp).
+# =============================================================================
+@active_patch("Move HUD elements to follow HUD Placement")
+def patch_hud_aspect():
+    path, content = find_file_with_function("8000C9A4")
+    if not path:
+        return False
+
+    if "PATCH: HUD placement" in content:
+        return False
+
+    signature = re.search(
+        r"RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{\n"
+        r"(?:(?!RECOMP_FUNC).)*?// 0x8000C9A4:", content, re.DOTALL)
+    if not signature:
+        print("    WARNING: could not find the function at 0x8000C9A4")
+        return False
+
+    name = signature.group(1)
+    header = f"RECOMP_FUNC void {name}(uint8_t* rdram, recomp_context* ctx) {{\n"
+    wrapper = f"""// --- PATCH: HUD placement ---
+#ifndef LOD_FEATURE_HUD_ASPECT
+#define LOD_FEATURE_HUD_ASPECT 0
+#endif
+#if LOD_FEATURE_HUD_ASPECT
+extern int lod_hud_shift_apply(uint8_t* rdram, uint32_t node, uint32_t* saved_x);
+extern void lod_hud_shift_restore(uint8_t* rdram, uint32_t node, uint32_t saved_x);
+static void {name}_body(uint8_t* rdram, recomp_context* ctx);
+{header}    const uint32_t node = (uint32_t)ctx->r4;
+    uint32_t saved_x = 0;
+    const int shifted = lod_hud_shift_apply(rdram, node, &saved_x);
+    {name}_body(rdram, ctx);
+    if (shifted) {{
+        lod_hud_shift_restore(rdram, node, saved_x);
+    }}
+}}
+static void {name}_body(uint8_t* rdram, recomp_context* ctx) {{
+#else
+{header}#endif
+// --- END PATCH ---
+"""
+    start = signature.start()
+    content = content[:start] + wrapper + content[start + len(header):]
+    with open(path, 'w', newline='\n') as f:
+        f.write(content)
+    return True
+
+
+# =============================================================================
+# Current patch: pin HUD numbers to the screen edges
+# Target: gfx_emit_node_child_lists (VRAM 0x80007018)
+# The numbers are screen-space texture rectangles, so bracket their node's
+# display list with RT64 extended-GBI alignment (see rt64_render_context.cpp).
+# =============================================================================
+@active_patch("Pin HUD numbers to the screen edges")
+def patch_hud_numbers():
+    path, content = find_file_with_function("80007018")
+    if not path:
+        return False
+
+    if "PATCH: HUD numbers" in content:
+        return False
+
+    signature = re.search(
+        r"RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{\n"
+        r"(?:(?!RECOMP_FUNC).)*?// 0x80007018:", content, re.DOTALL)
+    if not signature:
+        print("    WARNING: could not find the function at 0x80007018")
+        return False
+
+    name = signature.group(1)
+    header = f"RECOMP_FUNC void {name}(uint8_t* rdram, recomp_context* ctx) {{\n"
+    wrapper = f"""// --- PATCH: HUD numbers ---
+#ifndef LOD_FEATURE_HUD_ASPECT
+#define LOD_FEATURE_HUD_ASPECT 0
+#endif
+#if LOD_FEATURE_HUD_ASPECT
+extern int lod_hud_rect_align_begin(uint8_t* rdram, uint32_t node);
+extern void lod_hud_rect_align_end(uint8_t* rdram);
+static void {name}_body(uint8_t* rdram, recomp_context* ctx);
+{header}    const int aligned = lod_hud_rect_align_begin(rdram, (uint32_t)ctx->r4);
+    {name}_body(rdram, ctx);
+    if (aligned) {{
+        lod_hud_rect_align_end(rdram);
+    }}
+}}
+static void {name}_body(uint8_t* rdram, recomp_context* ctx) {{
+#else
+{header}#endif
+// --- END PATCH ---
+"""
+    start = signature.start()
+    content = content[:start] + wrapper + content[start + len(header):]
+    with open(path, 'w', newline='\n') as f:
+        f.write(content)
+    return True
+
+
+# =============================================================================
 # Current patch: restore object 0x1B0's stubbed state-1 init
 # Target: func_80176104 (VRAM 0x80176104), stubbed in recomp.toml
 # Object 0x1B0 (dispatcher 0x80175FB0, state table 0x80192710) spawns in maps

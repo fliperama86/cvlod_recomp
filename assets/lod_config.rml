@@ -109,15 +109,15 @@
                                     <div class="config-option" data-event-mouseover="set_cur_config_index(4)">
                                         <label class="config-option__title">Aspect Ratio</label>
                                         <div class="config-option__list">
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Original" id="lod_ar_original" style="nav-up:#lod_msaa_none; nav-down:#lod_hr_original" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Original" id="lod_ar_original" style="nav-up:#lod_msaa_none; nav-down:#lod_hr_original" data-style-nav-down="ar_option == 'Original' ? '#lod_rr_original' : '#lod_hr_original'" />
                                             <label class="config-option__tab-label" for="lod_ar_original">Original</label>
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Expand" id="lod_ar_expand" style="nav-up:#lod_msaa_2x; nav-down:#lod_hr_16x9" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Expand" id="lod_ar_expand" style="nav-up:#lod_msaa_2x; nav-down:#lod_hr_16x9" data-style-nav-down="ar_option == 'Original' ? '#lod_rr_display' : '#lod_hr_16x9'" />
                                             <label class="config-option__tab-label" for="lod_ar_expand">Expand</label>
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Manual" id="lod_ar_manual" style="nav-up:#lod_msaa_2x; nav-down:#lod_hr_full" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)" name="aspect_ratio" data-checked="ar_option" value="Manual" id="lod_ar_manual" style="nav-up:#lod_msaa_2x; nav-down:#lod_hr_full" data-style-nav-down="ar_option == 'Original' ? '#lod_rr_manual' : '#lod_hr_full'" />
                                             <label class="config-option__tab-label" for="lod_ar_manual">Manual</label>
                                         </div>
                                     </div>
-                                    <div class="config-option" data-event-mouseover="set_cur_config_index(5)">
+                                    <div data-if="ar_option != 'Original'" class="config-option" data-event-mouseover="set_cur_config_index(5)">
                                         <label class="config-option__title">HUD Placement</label>
                                         <div class="config-option__list">
                                             <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(5)" name="hud_ratio" data-checked="hr_option" value="Original" id="lod_hr_original" style="nav-up:#lod_ar_original; nav-down:#lod_rr_original" />
@@ -131,11 +131,11 @@
                                     <div class="config-option" data-event-mouseover="set_cur_config_index(6)">
                                         <label class="config-option__title">Refresh Rate</label>
                                         <div class="config-option__list">
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Original" id="lod_rr_original" style="nav-up:#lod_hr_original; nav-down:#lod_rr_manual_value" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Original" id="lod_rr_original" style="nav-up:#lod_hr_original; nav-down:#lod_rr_manual_value" data-style-nav-up="ar_option == 'Original' ? '#lod_ar_original' : '#lod_hr_original'" />
                                             <label class="config-option__tab-label" for="lod_rr_original">Original</label>
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Display" id="lod_rr_display" style="nav-up:#lod_hr_16x9; nav-down:#lod_rr_manual_value" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Display" id="lod_rr_display" style="nav-up:#lod_hr_16x9; nav-down:#lod_rr_manual_value" data-style-nav-up="ar_option == 'Original' ? '#lod_ar_expand' : '#lod_hr_16x9'" />
                                             <label class="config-option__tab-label" for="lod_rr_display">Display</label>
-                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Manual" id="lod_rr_manual" style="nav-up:#lod_hr_full; nav-down:#lod_rr_manual_value" />
+                                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)" name="refresh_rate" data-checked="rr_option" value="Manual" id="lod_rr_manual" style="nav-up:#lod_hr_full; nav-down:#lod_rr_manual_value" data-style-nav-up="ar_option == 'Original' ? '#lod_ar_manual' : '#lod_hr_full'" />
                                             <label class="config-option__tab-label" for="lod_rr_manual">Manual</label>
                                         </div>
                                     </div>

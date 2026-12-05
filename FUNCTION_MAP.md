@@ -358,6 +358,20 @@ Tower of Sorcery map overlay (`map_ovl_29`, ROM `0x007D9790`) notes:
 | 0x802E6750..0x802E8738 | map_ovl_29_func_* hidden callback splits | Twenty-one conservative map-overlay boundary splits found by `tools/audit_map_hidden_boundaries.py`; many are referenced by the Tower data table at `0x802E8F20..0x802E8F98`. These prevent indirect map callbacks from range-falling back into the earlier containing functions. |
 | 0x802E8A98 | map_ovl_29_update_distance_flag | Compares object position (`obj+0x50`) against the current player/object pointer from `0x801CAC20`, then stores a dynamic draw/object handle at `obj+0x74` when inside the distance gate; widening the original `240.0f` cutoff did not fix the Tower black screen and the experiment was removed |
 
+## HUD / 2D camera (HUD Placement, 2026-12-05)
+
+| Address | Role |
+|---|---|
+| 0x80007018 | `gfx_emit_node_child_lists`: emits a node's display lists |
+| 0x8000C9A4 | `Figure_UpdateMatrices` |
+| 0x8000CDCC | Camera projection setup; node flag 0x40 = orthographic (2D, spans +-160 x +-120) |
+| 0x8007D9F0 | Object 0x1A7: HUD numbers and icons |
+| 0x8007F7A8 | Builds the HUD numbers as screen-space texture rectangles |
+| 0x8008AA90 | Object 0x187: gameplay HUD; node groups at object +0x24, +0x2C, +0x30 |
+
+The pause menu is object 0x18A (NI pair 99). It reuses the HUD nodes in a centred layout.
+The names for 0x8000CDCC, 0x8007D9F0, 0x8007F7A8 and 0x8008AA90 are not yet in `castlevania2.syms.toml`.
+
 ## Key Globals
 | Address | Name | Description |
 |---------|------|-------------|
