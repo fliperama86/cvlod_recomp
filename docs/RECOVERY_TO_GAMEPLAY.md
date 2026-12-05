@@ -142,6 +142,15 @@ Next audio step:
 3. Keep the promoted audio baseline minimal: generated audio RSP enabled, `alEnvmixerPull` no-op disabled, list-helper compatibility fix, `osPiStartDma` naming/callsite fix, and the LoD-local AI pointer wrapper.
 4. Keep pull traces, RSP traces, and raw dumps default-off.
 
+## HUD Placement in widescreen (2026-12-05)
+
+- `LOD_FEATURE_HUD_ASPECT` (default ON): HUD pieces follow the HUD Placement setting. The default setting is Original, which leaves them where the game puts them.
+- Two patches in `tools/apply_patches.py`: node matrices are shifted outwards; numbers (texture rectangles) are pinned with RT64 extended-GBI alignment.
+- Keep the game's own scissor values when anchoring them to the screen edges. A wider scissor makes RT64 drop the widescreen view to 4:3.
+- Checked on Windows at 16:9: clock, health bar, status, item box, numbers, "Action view" prompt, pause menu.
+- Not checked: boss health bar, dialogue and item messages, ultrawide, macOS, Linux.
+- The health bar snapping into the pause layout at full opacity is not caused by this change.
+
 ## Visual Effects / Small Texture Fix (2026-06-06)
 
 Status: validated by user manual test; promoted to default-on compatibility shim.
