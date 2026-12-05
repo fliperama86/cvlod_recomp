@@ -144,6 +144,10 @@
 #define LOD_ENABLE_NI0E_TRACE 0
 #endif
 
+#ifndef LOD_FIX_NI_KSEG0_DESTROY
+#define LOD_FIX_NI_KSEG0_DESTROY 0
+#endif
+
 extern "C" void load_overlays(uint32_t rom, int32_t ram_addr, uint32_t size);
 extern "C" void unload_overlays(int32_t ram_addr, uint32_t size);
 extern "C" uint32_t lod_current_map_overlay_rom();
@@ -4839,6 +4843,107 @@ static void copy_overlay_data_to_segment(uint8_t* rdram, int pair_index, uint32_
 #endif
 }
 
+#if LOD_FIX_NI_KSEG0_DESTROY
+// NI pairs 34/66/70/71 set obj->destroy (+0x10) to
+// osVirtualToPhysical(callback) + 0x80000000. On hardware that is a KSEG0
+// pointer which stays valid after 0x0F is remapped. ultramodern passes TLB
+// addresses through unchanged, so the object gets 0x8F......, which only
+// resolves while the owning pair is resident, and a later parent destroy is
+// fatal. Give each callback a permanent address instead: wrap the installing
+// init, and swap the fragile pointer for an alias that is never unloaded.
+struct LodNiKseg0Destroy {
+    int pair;
+    uint32_t init_vram;
+    uint32_t destroy_vram;
+};
+
+static constexpr LodNiKseg0Destroy lod_ni_kseg0_destroys[] = {
+    { 34, 0x0F000310, 0x0F00AB8C },
+    { 66, 0x0F00CE50, 0x0F00E410 },
+    { 70, 0x0F000070, 0x0F00605C },
+    { 71, 0x0F000070, 0x0F0047F8 },
+};
+static constexpr int LOD_NI_KSEG0_DESTROY_COUNT = 4;
+
+// No overlay is ever loaded in the 0x8D...... range, so unload_overlays never
+// removes these entries.
+static constexpr uint32_t lod_ni_kseg0_destroy_alias(int index) {
+    return 0x8D000000u + ((uint32_t)index << 20) +
+           (lod_ni_kseg0_destroys[index].destroy_vram & 0x000FFFFFu);
+}
+
+static recomp_func_t* lod_ni_kseg0_orig_init[LOD_NI_KSEG0_DESTROY_COUNT] = {};
+static recomp_func_t* lod_ni_kseg0_orig_destroy[LOD_NI_KSEG0_DESTROY_COUNT] = {};
+
+template <int Index>
+static void lod_ni_kseg0_destroy_wrapper(uint8_t* rdram, recomp_context* ctx) {
+    const int owner = lod_ni_kseg0_destroys[Index].pair;
+    static int call_count = 0;
+    static int swapped_out_count = 0;
+    call_count++;
+    const bool swapped_out = loaded_0f_pair != owner;
+    if (swapped_out) swapped_out_count++;
+    if (call_count <= 8 || (swapped_out && swapped_out_count <= 8)) {
+        fprintf(stderr,
+                "[NI_KSEG0_DESTROY] callback pair=%d call=%d resident0f=%d "
+                "swapped_out=%d obj=0x%08X\n",
+                owner, call_count, loaded_0f_pair, swapped_out ? 1 : 0,
+                (uint32_t)ctx->r4);
+    }
+    lod_ni_kseg0_orig_destroy[Index](rdram, ctx);
+}
+
+template <int Index>
+static void lod_ni_kseg0_init_wrapper(uint8_t* rdram, recomp_context* ctx) {
+    const gpr obj = lod_ni_canonical_gpr(ctx->r4);
+    lod_ni_kseg0_orig_init[Index](rdram, ctx);
+
+    const uint32_t fragile = 0x80000000u + lod_ni_kseg0_destroys[Index].destroy_vram;
+    if ((uint32_t)MEM_W(0x10, obj) != fragile) return;
+
+    MEM_W(0x10, obj) = (int32_t)lod_ni_kseg0_destroy_alias(Index);
+    static int replace_count = 0;
+    if (++replace_count <= 8) {
+        fprintf(stderr,
+                "[NI_KSEG0_DESTROY] replaced pair=%d obj=0x%08X 0x%08X -> 0x%08X\n",
+                lod_ni_kseg0_destroys[Index].pair, (uint32_t)obj, fragile,
+                lod_ni_kseg0_destroy_alias(Index));
+    }
+}
+
+template <int Index>
+static void lod_ni_kseg0_destroy_install_one() {
+    const LodNiKseg0Destroy& entry = lod_ni_kseg0_destroys[Index];
+
+    // The owning pair is resident here, so both lookups reach its functions.
+    if (lod_ni_kseg0_orig_destroy[Index] == nullptr) {
+        lod_ni_kseg0_orig_destroy[Index] = get_function((int32_t)entry.destroy_vram);
+        recomp::overlays::add_loaded_function((int32_t)lod_ni_kseg0_destroy_alias(Index),
+                                              lod_ni_kseg0_destroy_wrapper<Index>);
+        fprintf(stderr, "[NI_KSEG0_DESTROY] registered pair=%d alias=0x%08X\n",
+                entry.pair, lod_ni_kseg0_destroy_alias(Index));
+    }
+
+    // Loading the overlay restores the original entry, so wrap on every load.
+    recomp_func_t* current = get_function((int32_t)entry.init_vram);
+    if (current == lod_ni_kseg0_init_wrapper<Index>) return;
+    lod_ni_kseg0_orig_init[Index] = current;
+    recomp::overlays::add_loaded_function((int32_t)entry.init_vram,
+                                          lod_ni_kseg0_init_wrapper<Index>);
+}
+
+static void lod_ni_kseg0_destroy_on_load(int pair_index, uint32_t vram) {
+    if (vram != 0x0F000000) return;
+    switch (pair_index) {
+        case 34: lod_ni_kseg0_destroy_install_one<0>(); break;
+        case 66: lod_ni_kseg0_destroy_install_one<1>(); break;
+        case 70: lod_ni_kseg0_destroy_install_one<2>(); break;
+        case 71: lod_ni_kseg0_destroy_install_one<3>(); break;
+        default: break;
+    }
+}
+#endif
+
 static void load_ni_overlay(uint8_t* rdram, int pair_index, uint32_t mapped_vaddr,
                              uint32_t even_paddr, uint32_t odd_paddr) {
     uint32_t vram = mapped_vaddr;
@@ -4930,6 +5035,9 @@ static void load_ni_overlay(uint8_t* rdram, int pair_index, uint32_t mapped_vadd
     // before the early-return path so remaps keep the segment bytes fresh.
     copy_overlay_data_to_segment(rdram, pair_index, vram, "load_ni_overlay-post-load_overlays");
     loaded_pair = pair_index;
+#if LOD_FIX_NI_KSEG0_DESTROY
+    lod_ni_kseg0_destroy_on_load(pair_index, vram);
+#endif
 #if LOD_ENABLE_NI0E_TRACE
     if (vram == 0x0E000000) {
         lod_ni0e_log_slot_event(rdram, "map-swap", pair_index, ni0e_prev_pair_for_log,
